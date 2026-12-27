@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Dynamically locate the NVIDIA discrete GPU PCI slot (vendor 0x10de, VGA/3D class 0x03xxxx),
+# falling back to 0000:01:00.0 (standard Razer Blade 15 RZ09-0485 topology).
+find_nvidia_gpu() {
+  for dev in /sys/bus/pci/devices/*; do
+    [[ -f "$dev/vendor" && -f "$dev/class" ]] || continue
+    local vendor class
+    vendor="$(cat "$dev/vendor" 2>/dev/null || true)"
+    class="$(cat "$dev/class" 2>/dev/null || true)"
+    if [[ "$vendor" == "0x10de" && "$class" == 0x03* ]]; then
+      basename "$dev"
+      return 0
+    fi
+  done
+  echo "0000:01:00.0"
+}
+
+GPU_ADDR="$(find_nvidia_gpu)"
+AUDIO_ADDR="${GPU_ADDR%.*}.1"
+ROOT_PORT="$(basename "$(dirname "$(readlink -f "/sys/bus/pci/devices/$GPU_ADDR" 2>/dev/null || echo "/sys/devices/pci0000:00/0000:00:01.0/$GPU_ADDR")")" 2>/dev/null || echo "0000:00:01.0")"
+
+case "${1:-}" in
+  off)
+    for dev in "$AUDIO_ADDR" "$GPU_ADDR"; do
+      if [[ -e "/sys/bus/pci/devices/$dev/driver/unbind" ]]; then
+        echo "$dev" > "/sys/bus/pci/devices/$dev/driver/unbind" || true
+      fi
+      if [[ -e "/sys/bus/pci/devices/$dev/remove" ]]; then
+        echo 1 > "/sys/bus/pci/devices/$dev/remove"
+      fi
+    done
+    if [[ -e "/sys/bus/pci/devices/$ROOT_PORT/power/control" ]]; then
+      echo auto > "/sys/bus/pci/devices/$ROOT_PORT/power/control"
+    fi
+    ;;
+  on)
+    echo 1 > /sys/bus/pci/rescan
+    ;;
+  status)
+    if [[ -e "/sys/bus/pci/devices/$GPU_ADDR" ]]; then
+      cat "/sys/bus/pci/devices/$GPU_ADDR/power_state"
+    else
+      echo "disabled"
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {off|on|status}" >&2
+    exit 1
+    ;;
+esac

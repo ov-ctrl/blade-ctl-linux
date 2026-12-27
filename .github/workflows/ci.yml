@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux HID & GUI dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libhidapi-dev libudev-dev pkg-config libxkbcommon-dev libwayland-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        run: cargo test --verbose
+      - name: Build release binary
+        run: cargo build --release --verbose

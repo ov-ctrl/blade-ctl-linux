@@ -1,0 +1,4 @@
+# Allow non-root access to Razer Blade 15 (2023, RZ09-0485) USB HID interfaces (VID 1532, PID 029E)
+# Required so blade-ctl can control performance modes, fans, and Chroma RGB without sudo.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="029e", MODE="0660", GROUP="input", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="029e", MODE="0660", GROUP="input", TAG+="uaccess"
