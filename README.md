@@ -1,5 +1,9 @@
 # Blade Control for Linux (`blade-ctl-linux`)
 
+[![CI](https://github.com/ov-ctrl/blade-ctl-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/ov-ctrl/blade-ctl-linux/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ov-ctrl/blade-ctl-linux)](https://github.com/ov-ctrl/blade-ctl-linux/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 Native, **0.00% idle CPU** Rust hardware & Chroma RGB controller for the **Razer Blade 15 (2023) — `RZ09-0485`** (`VID 0x1532`, `PID 0x029E`) on **Arch Linux + Hyprland (Wayland)**, ported 1:1 from [ov-ctrl/blade-ctl](https://github.com/ov-ctrl/blade-ctl) with live **Material You / Matugen (`illogical-impulse` / Quickshell)** theming and a **0 W dGPU Eco toggle**.
 
 ---
