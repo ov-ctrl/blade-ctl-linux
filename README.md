@@ -72,10 +72,10 @@ What `install/setup.sh` does:
 If you use standard `hyprland.conf` instead of Hyprland Lua (`illogical-impulse`), add these lines to your `hyprland.conf`:
 
 ```ini
-# Compact right-side floating panel
+# Compact left-side floating panel
 windowrulev2 = float, class:^(blade-ctl)$
 windowrulev2 = size 420 645, class:^(blade-ctl)$
-windowrulev2 = move 100%-430 54, class:^(blade-ctl)$
+windowrulev2 = move 10 54, class:^(blade-ctl)$
 
 # Start minimized in system tray
 exec-once = ~/.local/bin/blade-ctl --minimized

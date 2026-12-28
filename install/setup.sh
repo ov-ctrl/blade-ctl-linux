@@ -74,10 +74,10 @@ if [[ -f "$HYPR_RULES" ]] && ! grep -q "blade-ctl" "$HYPR_RULES"; then
   echo "==> Adding compact right-side floating window rules to $HYPR_RULES..."
   cat >> "$HYPR_RULES" <<'EOF'
 
--- Blade Control: compact right-side floating panel
+-- Blade Control: compact left-side floating panel
 hl.window_rule({ match = { class = "^(blade-ctl)$" }, float = true })
 hl.window_rule({ match = { class = "^(blade-ctl)$" }, size = { "420", "645" } })
-hl.window_rule({ match = { class = "^(blade-ctl)$" }, move = { "(monitor_w-window_w-10)", "54" } })
+hl.window_rule({ match = { class = "^(blade-ctl)$" }, move = { "10", "54" } })
 EOF
 fi
 

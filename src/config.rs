@@ -28,6 +28,7 @@ pub struct AppConfig {
     pub chroma_profiles: Vec<ChromaProfile>,
     pub active_chroma_profile: usize,
     pub refresh_rate_hz: Option<u32>,
+    pub dgpu_eco_off: bool,
     pub apply_on_startup: bool,
 }
 
@@ -59,6 +60,7 @@ impl Default for AppConfig {
             ],
             active_chroma_profile: 0,
             refresh_rate_hz: None,
+            dgpu_eco_off: false,
             apply_on_startup: true,
         }
     }

@@ -31,6 +31,213 @@ use std::time::{Duration, Instant};
 use tray::TrayAction;
 
 static FAN_KICK_GEN: AtomicU64 = AtomicU64::new(0);
+static POINTER_INSIDE_WINDOW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+static AUTO_HIDE_TRIGGERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static GUI_OPENED_AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+static DGPU_BUSY_GLOBAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Starts two zero-CPU event-driven watchers for the GUI window:
+/// 1) Hyprland IPC `.socket2.sock` -> triggers auto-hide immediately on workspace switch (`workspace>>` / `workspacev2>>`).
+/// 2) Linux `evdev` pointer/touchpad listener -> triggers auto-hide ONLY on an actual mouse/touchpad click
+///    (`BTN_LEFT` / `BTN_RIGHT` / `BTN_MIDDLE`) while the cursor is outside the `blade-ctl` window
+///    (moving the mouse away without clicking never closes the window, even with `follow_mouse = 1`).
+fn start_auto_hide_watchers() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+
+    let _ = GUI_OPENED_AT.set(Instant::now());
+    AUTO_HIDE_TRIGGERED.store(false, Ordering::Release);
+
+    // 1) Hyprland socket2 workspace switch watcher
+    std::thread::spawn(|| {
+        let Some(sig) = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE") else {
+            return;
+        };
+        let xdg = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let sock_path = xdg
+            .join("hypr")
+            .join(sig)
+            .join(".socket2.sock");
+        let Ok(stream) = UnixStream::connect(sock_path) else {
+            return;
+        };
+        let reader = BufReader::new(stream);
+        for line in reader.lines().map_while(Result::ok) {
+            if line.starts_with("workspace>>") || line.starts_with("workspacev2>>") {
+                if !DGPU_BUSY_GLOBAL.load(Ordering::Relaxed)
+                    && GUI_OPENED_AT
+                        .get()
+                        .map(|t| t.elapsed() >= Duration::from_millis(300))
+                        .unwrap_or(true)
+                {
+                    AUTO_HIDE_TRIGGERED.store(true, Ordering::Release);
+                    tray::request_ui_repaint_if_visible();
+                    break;
+                }
+            }
+        }
+    });
+
+    // 2) Linux evdev mouse/touchpad click + tap-to-click watcher
+    //    Triggers ONLY on physical button press (BTN_LEFT/RIGHT/MIDDLE) OR short touchpad tap
+    //    (BTN_TOUCH down->up < 220ms without cursor movement) while cursor is outside the window.
+    std::thread::spawn(|| {
+        const EV_KEY: u16 = 0x01;
+        const EV_ABS: u16 = 0x03;
+        const ABS_X: u16 = 0x00;
+        const ABS_Y: u16 = 0x01;
+        const ABS_MT_POSITION_X: u16 = 0x35;
+        const ABS_MT_POSITION_Y: u16 = 0x36;
+        const BTN_LEFT: u16 = 0x110;
+        const BTN_RIGHT: u16 = 0x111;
+        const BTN_MIDDLE: u16 = 0x112;
+        const BTN_TOUCH: u16 = 0x14a;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct InputEvent {
+            tv_sec: libc::time_t,
+            tv_usec: libc::suseconds_t,
+            type_: u16,
+            code: u16,
+            value: i32,
+        }
+
+        #[derive(Default)]
+        struct TapTrack {
+            down_at: Option<Instant>,
+            start_x: Option<i32>,
+            start_y: Option<i32>,
+            moved: bool,
+        }
+
+        let mut paths = Vec::new();
+        if let Ok(content) = std::fs::read_to_string("/proc/bus/input/devices") {
+            for block in content.split("\n\n") {
+                let mut is_pointer = false;
+                let mut event_name: Option<String> = None;
+                for line in block.lines() {
+                    if let Some(rest) = line.strip_prefix("H: Handlers=") {
+                        if rest.split_whitespace().any(|t| t.starts_with("mouse")) {
+                            is_pointer = true;
+                        }
+                        for tok in rest.split_whitespace() {
+                            if tok.starts_with("event") {
+                                event_name = Some(tok.to_string());
+                            }
+                        }
+                    }
+                }
+                if is_pointer {
+                    if let Some(ev) = event_name {
+                        paths.push(format!("/dev/input/{ev}"));
+                    }
+                }
+            }
+        }
+
+        let mut files: Vec<std::fs::File> = paths
+            .iter()
+            .filter_map(|p| std::fs::File::open(p).ok())
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+
+        let mut tracks: Vec<TapTrack> = (0..files.len()).map(|_| TapTrack::default()).collect();
+        let ev_size = std::mem::size_of::<InputEvent>();
+        let mut raw_buf = vec![0u8; ev_size];
+
+        loop {
+            let mut pollfds: Vec<libc::pollfd> = files
+                .iter()
+                .map(|f| libc::pollfd {
+                    fd: f.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+
+            let ret = unsafe {
+                libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, 2000)
+            };
+            if ret <= 0 {
+                continue;
+            }
+
+            for (idx, pfd) in pollfds.iter().enumerate() {
+                if (pfd.revents & libc::POLLIN) != 0 {
+                    if files[idx].read_exact(&mut raw_buf).is_err() {
+                        continue;
+                    }
+                    let ev: InputEvent = unsafe {
+                        std::ptr::read_unaligned(raw_buf.as_ptr() as *const InputEvent)
+                    };
+
+                    let mut clicked = false;
+
+                    if ev.type_ == EV_KEY {
+                        if ev.value == 1 && matches!(ev.code, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE) {
+                            clicked = true;
+                        } else if ev.code == BTN_TOUCH {
+                            let tr = &mut tracks[idx];
+                            if ev.value == 1 {
+                                tr.down_at = Some(Instant::now());
+                                tr.start_x = None;
+                                tr.start_y = None;
+                                tr.moved = false;
+                            } else if ev.value == 0 {
+                                if let Some(down) = tr.down_at.take() {
+                                    if !tr.moved && down.elapsed() <= Duration::from_millis(240) {
+                                        clicked = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else if ev.type_ == EV_ABS {
+                        let tr = &mut tracks[idx];
+                        if tr.down_at.is_some() && !tr.moved {
+                            match ev.code {
+                                ABS_X | ABS_MT_POSITION_X => match tr.start_x {
+                                    None => tr.start_x = Some(ev.value),
+                                    Some(sx) if (ev.value - sx).abs() > 75 => tr.moved = true,
+                                    _ => {}
+                                },
+                                ABS_Y | ABS_MT_POSITION_Y => match tr.start_y {
+                                    None => tr.start_y = Some(ev.value),
+                                    Some(sy) if (ev.value - sy).abs() > 75 => tr.moved = true,
+                                    _ => {}
+                                },
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    if clicked {
+                        let grace_ok = GUI_OPENED_AT
+                            .get()
+                            .map(|t| t.elapsed() >= Duration::from_millis(350))
+                            .unwrap_or(true);
+                        if grace_ok
+                            && !DGPU_BUSY_GLOBAL.load(Ordering::Relaxed)
+                            && !POINTER_INSIDE_WINDOW.load(Ordering::Acquire)
+                        {
+                            AUTO_HIDE_TRIGGERED.store(true, Ordering::Release);
+                            tray::request_ui_repaint_if_visible();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
 
 const WINDOW_TITLE: &str = "Blade Control — Razer Blade 15";
 
@@ -181,6 +388,23 @@ fn init_core_engine() -> SharedCore {
         if needs_hz_apply {
             let _ = display::set_refresh_rate(saved_hz);
         }
+        // Re-apply once after Hyprland finishes applying initial monitor rules on login
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1800));
+            if let Ok(info) = display::get_display_info() {
+                if info.current_hz != saved_hz && info.available_hz.contains(&saved_hz) {
+                    let _ = display::set_refresh_rate(saved_hz);
+                }
+            }
+        });
+    }
+
+    // Restore saved 0W dGPU Eco state on boot (uses passwordless `/usr/local/bin/blade-ctl-gpu` if installed)
+    if boot_app.config.dgpu_eco_off && !gpu::get_dgpu_state().is_disabled() {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            let _ = gpu::set_dgpu_enabled(false);
+        });
     }
 
     boot_app.apply_power_and_fans();
@@ -1162,6 +1386,19 @@ impl BladeApp {
         }
     }
 
+    fn close_to_tray(&self) -> ! {
+        self.save_config();
+        tray::set_active_egui_ctx(None);
+        tray::set_window_visible(false);
+        tray::set_window_open(false);
+        if let Ok(mut guard) = self.device.lock() {
+            *guard = None;
+        }
+        tray::shutdown_tray();
+        tray::spawn_detached_self(true);
+        std::process::exit(0);
+    }
+
     fn sync_from_background(&mut self) {
         if let Ok(mut sc) = self.shared_config.lock() {
             if sc.1 {
@@ -1183,19 +1420,16 @@ impl eframe::App for BladeApp {
             return;
         }
 
-        // On Wayland/Hyprland, closing via Super+Q or `✕` cleanly hands off to a fresh `--minimized`
-        // background tray daemon and exits this GUI process immediately (<1ms, zero frozen ghost window!).
-        if ctx.input(|i| i.viewport().close_requested()) {
-            self.save_config();
-            tray::set_active_egui_ctx(None);
-            tray::set_window_visible(false);
-            tray::set_window_open(false);
-            if let Ok(mut guard) = self.device.lock() {
-                *guard = None;
-            }
-            tray::shutdown_tray();
-            tray::spawn_detached_self(true);
-            std::process::exit(0);
+        // On Wayland/Hyprland, closing via Super+Q, `✕`, clicking outside the window, or switching workspace
+        // cleanly hands off to a fresh `--minimized` background tray daemon (<1ms, zero frozen ghost window!).
+        DGPU_BUSY_GLOBAL.store(self.dgpu_busy.load(Ordering::Relaxed), Ordering::Relaxed);
+        let pointer_in = ctx.input(|i| i.pointer.hover_pos().is_some());
+        POINTER_INSIDE_WINDOW.store(pointer_in, Ordering::Release);
+
+        if ctx.input(|i| i.viewport().close_requested())
+            || AUTO_HIDE_TRIGGERED.load(Ordering::Acquire)
+        {
+            self.close_to_tray();
         }
 
         self.sync_from_background();
@@ -1217,6 +1451,8 @@ impl eframe::App for BladeApp {
             match res {
                 Ok(st) => {
                     self.dgpu_state = st;
+                    self.config.dgpu_eco_off = st.is_disabled();
+                    self.save_config();
                     self.set_ok(format!("dGPU: {}", st.label()));
                     osd::show("dGPU (RTX 4070)", st.label());
                 }
@@ -2943,6 +3179,7 @@ fn main() -> eframe::Result<()> {
 
     tray::set_window_open(true);
     tray::set_window_visible(true);
+    start_auto_hide_watchers();
     power_monitor::wake_engine();
 
     let res = eframe::run_native(
