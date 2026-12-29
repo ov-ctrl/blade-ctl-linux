@@ -1006,6 +1006,7 @@ fn init_core_engine() -> SharedCore {
 
 impl BladeApp {
     fn from_core(cc: &eframe::CreationContext<'_>, core: SharedCore) -> Self {
+        theme::install_dotfiles_fonts(&cc.egui_ctx);
         apply_ghelper_theme(&cc.egui_ctx);
         tray::set_active_egui_ctx(Some(cc.egui_ctx.clone()));
 
@@ -1467,554 +1468,301 @@ impl eframe::App for BladeApp {
             self.on_battery = is_on_battery_power();
             self.display_info = display::get_display_info().ok();
             self.dgpu_state = gpu::get_dgpu_state();
+            theme::apply_dotfiles_theme(ctx);
         }
 
         let pal = theme::palette();
-        let green = pal.primary;
-        let blue = pal.secondary;
-        let muted = pal.on_surface_variant;
 
-        // === HEADER BAR (Material You / dotfiles palette) ===
-        egui::TopBottomPanel::top("ghelper_header")
+        // === SUBTLE BOTTOM STATUS BAR ===
+        egui::TopBottomPanel::bottom("m3_status_footer")
             .frame(
                 egui::Frame::none()
-                    .fill(pal.surface_low)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.outline_variant))
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+                    .fill(pal.background)
+                    .inner_margin(egui::Margin {
+                        left: 16.0,
+                        right: 16.0,
+                        top: 2.0,
+                        bottom: 8.0,
+                    }),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Blade 15")
-                            .strong()
-                            .size(14.0)
-                            .color(pal.on_surface),
-                    );
-                    let f1 = self
-                        .fan1_live_rpm
-                        .map(|r| format!("{r}"))
-                        .unwrap_or_else(|| "0".to_string());
-                    let f2 = self
-                        .fan2_live_rpm
-                        .map(|r| format!("{r}"))
-                        .unwrap_or_else(|| "0".to_string());
-                    let pwr_badge = if self.on_battery { "DC" } else { "AC" };
-                    ui.label(
-                        egui::RichText::new(format!("• CPU {f1} | GPU {f2} RPM | {pwr_badge}"))
-                            .size(11.5)
-                            .strong()
-                            .color(pal.primary),
-                    );
-                });
-
-                if self.razer_conflict_detected {
-                    ui.add_space(6.0);
-                    egui::Frame::none()
-                        .fill(pal.error_container)
-                        .stroke(egui::Stroke::new(1.0_f32, pal.error))
-                        .rounding(10.0)
-                        .inner_margin(8.0)
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new("⚠ Фоновий openrazer-daemon активний!")
-                                        .size(11.5)
-                                        .color(pal.error),
-                                );
-                                if ui.small_button("Зупинити openrazer").clicked() {
-                                    self.stop_conflicting_razer_processes();
-                                }
-                            });
-                        });
-                }
-            });
-
-        // === FOOTER BAR ===
-        egui::TopBottomPanel::bottom("ghelper_footer")
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.surface_low)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.outline_variant))
-                    .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .checkbox(&mut self.config.apply_on_startup, "Startup")
-                        .changed()
-                    {
-                        self.save_config();
-                        match set_windows_startup(self.config.apply_on_startup) {
-                            Ok(()) => {
-                                let state = if self.config.apply_on_startup {
-                                    "Enabled"
-                                } else {
-                                    "Disabled"
-                                };
-                                self.set_ok(format!("Autostart: {state}"));
-                            }
-                            Err(e) => self.set_err(format!("Autostart error: {e}")),
-                        }
-                    }
-                    if ui.small_button("Sync").clicked() {
-                        self.connect_device(false);
-                        self.apply_all_hardware();
-                    }
-                    if ui.small_button("Quit").clicked() {
-                        self.quit_cleanly();
-                    }
-                    let status_col = if self.status_is_err {
+                    let dot_col = if self.status_is_err {
                         pal.error
                     } else {
-                        muted
+                        pal.outline
                     };
                     ui.label(
-                        egui::RichText::new(&self.status_msg)
-                            .size(10.5)
-                            .color(status_col),
+                        egui::RichText::new(format!("•  {}", self.status_msg))
+                            .size(10.8)
+                            .color(dot_col),
                     );
                 });
             });
 
-        // === MAIN STACKED CARDS ===
+        // === QUICKSHELL / MATERIAL 3 EXPRESSIVE CONTROL CENTER ===
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(pal.background)
-                    .inner_margin(egui::Margin::symmetric(10.0, 8.0)),
+                    .inner_margin(egui::Margin {
+                        left: 14.0,
+                        right: 14.0,
+                        top: 12.0,
+                        bottom: 4.0,
+                    }),
             )
             .show(ctx, |ui| {
+                // 1) Top Quickshell-style Header Row
+                self.ui_m3_header(ui, &pal);
+                ui.add_space(10.0);
+
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        self.ui_ghelper_performance_card(ui, green, blue, muted);
-                        ui.add_space(6.0);
+                        // 2) 2x2 Quick Settings Tiles (Hz, dGPU 0W, Fn Row, Sleep LED)
+                        self.ui_m3_quick_tiles(ui);
+                        ui.add_space(10.0);
 
-                        self.ui_ghelper_screen_card(ui, green, muted);
-                        ui.add_space(6.0);
+                        // 3) Performance & Cooling Card
+                        self.ui_m3_performance_card(ui, &pal);
+                        ui.add_space(10.0);
 
-                        self.ui_ghelper_gpu_card(ui, green);
-                        ui.add_space(6.0);
+                        // 4) Chroma Lighting & Lid Logo Card
+                        self.ui_m3_chroma_card(ui, &pal);
 
-                        self.ui_ghelper_backlight_card(ui, green, blue, muted);
-                        ui.add_space(6.0);
-
-                        self.ui_ghelper_fn_card(ui, green, blue, muted);
+                        // 5) Optional Fn Hotkeys Guide Card
+                        if self.show_fn_hotkeys_drawer {
+                            ui.add_space(10.0);
+                            self.ui_m3_fn_guide_card(ui, &pal);
+                        }
                     });
             });
     }
 }
 
+fn short_effect_label(eff: LightingEffect) -> &'static str {
+    match eff {
+        LightingEffect::Off => "Off",
+        LightingEffect::Static => "Static Color",
+        LightingEffect::BreathingSingle => "Breathing (1 Color)",
+        LightingEffect::BreathingDual => "Breathing (2 Colors)",
+        LightingEffect::BreathingRandom => "Breathing (Random)",
+        LightingEffect::Spectrum => "Spectrum Cycle",
+        LightingEffect::WaveLeft => "Wave Left",
+        LightingEffect::WaveRight => "Wave Right",
+        LightingEffect::Reactive => "Reactive Key",
+        LightingEffect::Ripple => "Ripple Wave",
+        LightingEffect::StarlightSingle => "Starlight (1 Color)",
+        LightingEffect::StarlightDual => "Starlight (2 Colors)",
+        LightingEffect::StarlightRandom => "Starlight (Random)",
+        LightingEffect::Fire => "Fire",
+        LightingEffect::Wheel => "Color Wheel",
+        LightingEffect::Tidal => "Tidal",
+        LightingEffect::AudioMeter => "Audio Meter",
+        LightingEffect::AmbientAwareness => "Ambient Screen",
+        LightingEffect::ChromaStudio => "Chroma Studio",
+    }
+}
+
 impl BladeApp {
-    /// CARD 1: G-Helper Performance Mode (`Silent | Balanced | Custom`) + inline `Fans + Power`
-    fn ui_ghelper_performance_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        green: egui::Color32,
-        blue: egui::Color32,
-        muted: egui::Color32,
-    ) {
-        let effective_mode =
-            if self.on_battery && self.config.performance_mode == PerformanceMode::Custom {
-                PerformanceMode::Balanced
+    /// Quickshell-style top bar: title + power/FW pill on left, circular icon actions on right.
+    fn ui_m3_header(&mut self, ui: &mut egui::Ui, pal: &theme::DotfilesPalette) {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Blade 15")
+                    .size(17.0)
+                    .color(pal.on_surface),
+            );
+
+            let pwr_txt = if self.on_battery {
+                "󰁹 Battery"
             } else {
-                self.config.performance_mode
+                "󱐋 AC"
             };
-        let mode_label = if self.on_battery {
-            format!("{} (Battery DC)", effective_mode.label())
-        } else {
-            effective_mode.label().to_string()
-        };
-
-        ghelper_card(
-            ui,
-            &format!("Performance Mode: {mode_label}   [Fn + P]"),
-            |ui| {
-                let mut changed = false;
-                let inner_w = ui.available_width().max(240.0);
-                let gap = 6.0_f32;
-                let tile_w = (inner_w - gap * 3.0) / 4.0;
-                let btn_h = 27.0_f32;
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-
-                    for (mode, title) in [
-                        (PerformanceMode::Silent, "Silent"),
-                        (PerformanceMode::Balanced, "Balanced"),
-                        (PerformanceMode::Custom, "Custom"),
-                    ] {
-                        let enabled = !self.on_battery || mode != PerformanceMode::Custom;
-                        let active = effective_mode == mode;
-                        if ghelper_tile_button(
-                            ui,
-                            title,
-                            active,
-                            enabled,
-                            egui::vec2(tile_w, btn_h),
-                            green,
-                        )
-                        .clicked()
-                        {
-                            self.config.performance_mode = mode;
-                            if mode == PerformanceMode::Custom {
-                                self.show_fans_power_drawer = true;
-                            }
-                            changed = true;
-                        }
-                    }
-
-                    let drawer_lbl = if self.show_fans_power_drawer {
-                        "Fans + Power [-]"
+            egui::Frame::none()
+                .fill(pal.surface_high)
+                .rounding(11.0)
+                .inner_margin(egui::Margin::symmetric(9.0, 3.5))
+                .show(ui, |ui| {
+                    let badge = if let Some((maj, min)) = self.firmware {
+                        format!("{pwr_txt}  •  v{maj}.{min:02}")
                     } else {
-                        "Fans + Power [+]"
+                        pwr_txt.to_string()
                     };
-                    if ghelper_tile_button(
-                        ui,
-                        drawer_lbl,
-                        self.show_fans_power_drawer,
-                        true,
-                        egui::vec2(tile_w, btn_h),
-                        blue,
-                    )
-                    .clicked()
-                    {
-                        self.show_fans_power_drawer = !self.show_fans_power_drawer;
-                    }
+                    ui.label(
+                        egui::RichText::new(badge)
+                            .size(11.0)
+                            .color(pal.on_surface_variant),
+                    );
                 });
 
-                if self.show_fans_power_drawer {
-                    let pal = theme::palette();
-                    ui.add_space(8.0);
-                    egui::Frame::none()
-                        .fill(pal.surface_low)
-                        .stroke(egui::Stroke::new(1.0_f32, pal.outline_variant))
-                        .rounding(10.0)
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
-                            let sub_w = ui.available_width();
-                            let label_w = 88.0_f32;
-                            let area_w = (sub_w - label_w - gap).max(160.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
 
-                            if self.on_battery {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Від батареї (DC) доступні режими Silent та Balanced з автоматичними кулерами EC.",
-                                    )
-                                    .size(12.0)
-                                    .color(muted),
-                                );
-                            } else if self.config.performance_mode == PerformanceMode::Custom {
-                                // Row 1: CPU Boost (4 equal tiles)
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    ui.allocate_ui(egui::vec2(label_w, 28.0), |ui| {
-                                        ui.centered_and_justified(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("CPU Boost:")
-                                                    .size(12.0)
-                                                    .color(muted),
-                                            );
-                                        });
-                                    });
-                                    let w4 = (area_w - gap * 3.0) / 4.0;
-                                    for lvl in [
-                                        BoostLevel::Low,
-                                        BoostLevel::Medium,
-                                        BoostLevel::High,
-                                        BoostLevel::Boost,
-                                    ] {
-                                        if ghelper_tile_button(
-                                            ui,
-                                            lvl.label(),
-                                            self.config.cpu_boost == lvl,
-                                            true,
-                                            egui::vec2(w4, 28.0),
-                                            green,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.config.cpu_boost = lvl;
-                                            changed = true;
-                                        }
-                                    }
-                                });
-
-                                ui.add_space(6.0);
-
-                                // Row 2: GPU Boost (3 equal tiles)
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    ui.allocate_ui(egui::vec2(label_w, 28.0), |ui| {
-                                        ui.centered_and_justified(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("GPU Boost:")
-                                                    .size(12.0)
-                                                    .color(muted),
-                                            );
-                                        });
-                                    });
-                                    let w3 = (area_w - gap * 2.0) / 3.0;
-                                    for lvl in [
-                                        BoostLevel::Low,
-                                        BoostLevel::Medium,
-                                        BoostLevel::High,
-                                    ] {
-                                        if ghelper_tile_button(
-                                            ui,
-                                            lvl.label(),
-                                            self.config.gpu_boost == lvl,
-                                            true,
-                                            egui::vec2(w3, 28.0),
-                                            green,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.config.gpu_boost = lvl;
-                                            changed = true;
-                                        }
-                                    }
-                                });
-
-                                ui.add_space(6.0);
-
-                                // Row 3: Fan Mode (2 equal tiles: Auto Curve | Max Fan Speed Mode)
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    ui.allocate_ui(egui::vec2(label_w, 28.0), |ui| {
-                                        ui.centered_and_justified(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("Fan Mode:")
-                                                    .size(12.0)
-                                                    .color(muted),
-                                            );
-                                        });
-                                    });
-                                    let w2 = (area_w - gap) / 2.0;
-                                    if ghelper_tile_button(
-                                        ui,
-                                        "Auto Curve",
-                                        !self.config.max_fan_speed_mode,
-                                        true,
-                                        egui::vec2(w2, 28.0),
-                                        green,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.config.max_fan_speed_mode = false;
-                                        changed = true;
-                                    }
-                                    if ghelper_tile_button(
-                                        ui,
-                                        "Max Fan Speed",
-                                        self.config.max_fan_speed_mode,
-                                        true,
-                                        egui::vec2(w2, 28.0),
-                                        green,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.config.max_fan_speed_mode = true;
-                                        changed = true;
-                                    }
-                                });
-                            } else {
-                                // Balanced or Silent Mode: Auto vs Manual RPM
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    ui.allocate_ui(egui::vec2(label_w, 28.0), |ui| {
-                                        ui.centered_and_justified(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("Fan Speed:")
-                                                    .size(12.0)
-                                                    .color(muted),
-                                            );
-                                        });
-                                    });
-                                    let w2 = (area_w - gap) / 2.0;
-                                    if ghelper_tile_button(
-                                        ui,
-                                        "Auto (EC)",
-                                        !self.config.manual_fan,
-                                        true,
-                                        egui::vec2(w2, 28.0),
-                                        green,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.config.manual_fan = false;
-                                        changed = true;
-                                    }
-                                    if ghelper_tile_button(
-                                        ui,
-                                        "Manual RPM",
-                                        self.config.manual_fan,
-                                        true,
-                                        egui::vec2(w2, 28.0),
-                                        green,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.config.manual_fan = true;
-                                        changed = true;
-                                    }
-                                });
-
-                                if self.config.manual_fan {
-                                    ui.add_space(6.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Target: {} RPM",
-                                                self.config.fan_rpm
-                                            ))
-                                            .size(12.0)
-                                            .strong()
-                                            .color(green),
-                                        );
-                                        ui.spacing_mut().slider_width =
-                                            (sub_w - 130.0).max(120.0);
-                                        let slider = ui.add(
-                                            egui::Slider::new(&mut self.config.fan_rpm, 3400..=5200)
-                                                .step_by(100.0)
-                                                .show_value(false),
-                                        );
-                                        if slider.changed()
-                                            || slider.drag_stopped()
-                                            || slider.lost_focus()
-                                        {
-                                            changed = true;
-                                        }
-                                    });
-                                }
-                            }
-                        });
+                if theme::m3_icon_circle(ui, "󰐥", false, "Quit Blade Control").clicked() {
+                    self.quit_cleanly();
                 }
-
-                if changed {
-                    self.apply_power_and_fans();
+                if theme::m3_icon_circle(ui, "󰑐", false, "Sync hardware").clicked() {
+                    self.connect_device(false);
+                    self.apply_all_hardware();
                 }
-            },
-        );
-    }
-
-    /// CARD 2: G-Helper Internal Laptop Screen (`60Hz | 240Hz`, strictly built-in eDP panel only!)
-    fn ui_ghelper_screen_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        green: egui::Color32,
-        muted: egui::Color32,
-    ) {
-        let title = if let Some(ref info) = self.display_info {
-            format!(
-                "Laptop Screen: {}×{} @ {} Hz   [Fn + R]",
-                info.width, info.height, info.current_hz
-            )
-        } else {
-            "Laptop Screen (External Display Mode)".to_string()
-        };
-
-        ghelper_card(ui, &title, |ui| {
-            if let Some(info) = self.display_info.clone() {
-                let inner_w = ui.available_width().max(240.0);
-                let gap = 6.0_f32;
-                let n = info.available_hz.len();
-                let count = n.max(1) as f32;
-                let tile_w = (inner_w - gap * (count - 1.0)) / count;
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for hz in info.available_hz {
-                        let active = info.current_hz == hz;
-                        let lbl = if n <= 2 {
-                            if hz <= 60 {
-                                format!("{hz} Hz (Battery Saver)")
+                if theme::m3_icon_circle(
+                    ui,
+                    "󰔡",
+                    self.config.apply_on_startup,
+                    "Autostart on login",
+                )
+                .clicked()
+                {
+                    self.config.apply_on_startup = !self.config.apply_on_startup;
+                    self.save_config();
+                    match set_windows_startup(self.config.apply_on_startup) {
+                        Ok(()) => {
+                            let st = if self.config.apply_on_startup {
+                                "Enabled"
                             } else {
-                                format!("{hz} Hz (Max Refresh)")
-                            }
-                        } else {
-                            format!("{hz} Hz")
-                        };
-                        if ghelper_tile_button(
-                            ui,
-                            &lbl,
-                            active,
-                            true,
-                            egui::vec2(tile_w, 30.0),
-                            green,
-                        )
-                        .clicked()
-                        {
-                            match display::set_refresh_rate(hz) {
-                                Ok(()) => {
-                                    self.config.refresh_rate_hz = Some(hz);
-                                    self.save_config();
-                                    self.display_info = display::get_display_info().ok();
-                                    self.set_ok(format!("Laptop Screen: {hz} Hz"));
-                                    osd::show("Refresh Rate", format!("{hz} Hz"));
-                                }
-                                Err(e) => self.set_err(e),
-                            }
+                                "Disabled"
+                            };
+                            self.set_ok(format!("Autostart: {st}"));
                         }
+                        Err(e) => self.set_err(format!("Autostart error: {e}")),
                     }
-                });
-            } else {
-                ui.label(
-                    egui::RichText::new(
-                        "Вбудований екран ноутбука вимкнено (зовнішній монітор не чіпаємо).",
-                    )
-                    .size(11.5)
-                    .color(muted),
-                );
-            }
-        });
-    }
-
-    /// CARD 2b: Discrete GPU (RTX 4070) 0W Eco Off / Standard Hybrid toggle
-    fn ui_ghelper_gpu_card(&mut self, ui: &mut egui::Ui, green: egui::Color32) {
-        let busy = self.dgpu_busy.load(Ordering::Relaxed);
-        let title = if busy {
-            "GPU Mode (RTX 4070): Switching...".to_string()
-        } else {
-            format!("GPU Mode (RTX 4070): {}", self.dgpu_state.label())
-        };
-        let is_off = self.dgpu_state.is_disabled();
-
-        ghelper_card(ui, &title, |ui| {
-            let total_w = ui.available_width();
-            let gap = 5.0_f32;
-            let btn_w = (total_w - gap) / 2.0;
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                if ghelper_tile_button(
-                    ui,
-                    "Eco (dGPU Off — 0W)",
-                    is_off,
-                    !busy,
-                    egui::vec2(btn_w, 30.0),
-                    green,
-                )
-                .clicked()
-                    && !is_off
-                {
-                    self.trigger_dgpu_toggle(false);
                 }
-
-                if ghelper_tile_button(
+                if theme::m3_icon_circle(
                     ui,
-                    "Standard (Hybrid)",
-                    !is_off,
-                    !busy,
-                    egui::vec2(btn_w, 30.0),
-                    green,
+                    "󰘥",
+                    self.show_fn_hotkeys_drawer,
+                    "Fn hotkeys cheat-sheet",
                 )
                 .clicked()
-                    && is_off
                 {
-                    self.trigger_dgpu_toggle(true);
+                    self.show_fn_hotkeys_drawer = !self.show_fn_hotkeys_drawer;
                 }
             });
+        });
+
+        if self.razer_conflict_detected {
+            ui.add_space(8.0);
+            egui::Frame::none()
+                .fill(pal.error_container)
+                .rounding(14.0)
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("⚠ openrazer-daemon conflict")
+                                .size(12.0)
+                                .color(pal.error),
+                        );
+                        if ui.small_button("Stop daemon").clicked() {
+                            self.stop_conflicting_razer_processes();
+                        }
+                    });
+                });
+        }
+    }
+
+    /// 2x2 Quickshell Quick Settings Grid: Display Hz, RTX 4070 0W Eco, Fn-Row Mode, Sleep LED.
+    fn ui_m3_quick_tiles(&mut self, ui: &mut egui::Ui) {
+        let total_w = ui.available_width();
+        let gap = 8.0_f32;
+        let tile_w = (total_w - gap) * 0.5;
+
+        // Row 1: Display Refresh Rate + dGPU 0W Toggle
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+
+            // Tile 1: Internal Display Hz
+            let (hz_title, hz_sub, hz_active, hz_enabled) = if let Some(ref info) = self.display_info
+            {
+                (
+                    format!("{} Hz", info.current_hz),
+                    format!("{}×{} • Fn+R", info.width, info.height),
+                    info.current_hz > 60,
+                    info.available_hz.len() >= 2,
+                )
+            } else {
+                (
+                    "External".to_string(),
+                    "eDP panel off".to_string(),
+                    false,
+                    false,
+                )
+            };
+            if theme::m3_quick_tile(
+                ui,
+                "󰍹",
+                &hz_title,
+                &hz_sub,
+                hz_active,
+                hz_enabled,
+                tile_w,
+            )
+            .clicked()
+            {
+                self.cycle_refresh_rate();
+            }
+
+            // Tile 2: NVIDIA RTX 4070 0W Eco Toggle
+            let busy = self.dgpu_busy.load(Ordering::Relaxed);
+            let is_off = self.dgpu_state.is_disabled();
+            let gpu_sub = if busy {
+                "Switching..."
+            } else {
+                match self.dgpu_state {
+                    gpu::DgpuState::Disabled => "0W Eco Off",
+                    gpu::DgpuState::Suspended => "Hybrid • D3cold",
+                    gpu::DgpuState::Active => "Hybrid • Active",
+                }
+            };
+            if theme::m3_quick_tile(
+                ui,
+                "󰢮",
+                "RTX 4070",
+                gpu_sub,
+                !is_off,
+                !busy,
+                tile_w,
+            )
+            .clicked()
+            {
+                self.trigger_dgpu_toggle(is_off);
+            }
+        });
+
+        ui.add_space(gap);
+
+        // Row 2: Fn-Row Mode + Screen-Off LED Blackout
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+
+            // Tile 3: Fn-Row Primary Mode
+            let media = self.config.fn_multimedia_primary;
+            let (fn_title, fn_sub) = if media {
+                ("Media Row", "No Fn needed")
+            } else {
+                ("F1–F12 Row", "Standard F-keys")
+            };
+            if theme::m3_quick_tile(ui, "󰌌", fn_title, fn_sub, media, true, tile_w).clicked() {
+                self.config.fn_multimedia_primary = !self.config.fn_multimedia_primary;
+                self.apply_fn_primary_mode();
+            }
+
+            // Tile 4: Screen-Off Auto Blackout
+            let auto_off = self.config.off_on_display_off;
+            let led_sub = if auto_off {
+                "Off with screen"
+            } else {
+                "Always active"
+            };
+            if theme::m3_quick_tile(ui, "󰔄", "Sleep LED", led_sub, auto_off, true, tile_w)
+                .clicked()
+            {
+                self.config.off_on_display_off = !self.config.off_on_display_off;
+                self.sync_lighting_snapshot();
+                self.save_config();
+            }
         });
     }
 
@@ -2034,74 +1782,209 @@ impl BladeApp {
         });
     }
 
-    /// CARD 3: G-Helper Laptop Backlight, Unified Brightness, Dual AC/Battery Lid Logo & Chroma Studio
-    fn ui_ghelper_backlight_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        green: egui::Color32,
-        blue: egui::Color32,
-        muted: egui::Color32,
-    ) {
+    /// Performance Mode, Live Dual Fan Gauges, and Expandable Tune Controls.
+    fn ui_m3_performance_card(&mut self, ui: &mut egui::Ui, pal: &theme::DotfilesPalette) {
+        let effective_mode =
+            if self.on_battery && self.config.performance_mode == PerformanceMode::Custom {
+                PerformanceMode::Balanced
+            } else {
+                self.config.performance_mode
+            };
+
+        theme::m3_card(ui, |ui| {
+            let mut changed = false;
+
+            // Card Header
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("󰓅  Performance")
+                        .size(13.5)
+                        .color(pal.on_surface),
+                );
+                ui.label(
+                    egui::RichText::new("Fn+P")
+                        .size(10.8)
+                        .color(pal.outline),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::m3_header_chip(ui, "󰒓  Tune", self.show_fans_power_drawer).clicked()
+                    {
+                        self.show_fans_power_drawer = !self.show_fans_power_drawer;
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // Segmented Stadium Mode Selector
+            let active_idx = match effective_mode {
+                PerformanceMode::Silent => 0,
+                PerformanceMode::Balanced => 1,
+                PerformanceMode::Custom => 2,
+            };
+            let items = [
+                ("Silent", true),
+                ("Balanced", true),
+                ("Custom", !self.on_battery),
+            ];
+            if let Some(idx) = theme::m3_segmented_bar(ui, "perf_mode", &items, active_idx, 36.0) {
+                let picked = match idx {
+                    0 => PerformanceMode::Silent,
+                    1 => PerformanceMode::Balanced,
+                    _ => PerformanceMode::Custom,
+                };
+                if picked != self.config.performance_mode {
+                    self.config.performance_mode = picked;
+                    if picked == PerformanceMode::Custom {
+                        self.show_fans_power_drawer = true;
+                    }
+                    changed = true;
+                }
+            }
+
+            ui.add_space(8.0);
+
+            // Dual Live Fan Telemetry Gauges
+            let w = ui.available_width();
+            let gap = 8.0_f32;
+            let gw = (w - gap) * 0.5;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                theme::m3_fan_gauge(ui, "CPU", self.fan1_live_rpm, gw);
+                theme::m3_fan_gauge(ui, "GPU", self.fan2_live_rpm, gw);
+            });
+
+            // Expandable Tune Drawer (Boost / Manual Fan Speed)
+            if self.show_fans_power_drawer {
+                ui.add_space(10.0);
+                if self.on_battery {
+                    ui.label(
+                        egui::RichText::new("On battery, EC manages fan curves automatically.")
+                            .size(11.5)
+                            .color(pal.on_surface_variant),
+                    );
+                } else if self.config.performance_mode == PerformanceMode::Custom {
+                    ui.label(
+                        egui::RichText::new("CPU Boost")
+                            .size(11.2)
+                            .color(pal.on_surface_variant),
+                    );
+                    ui.add_space(3.0);
+                    let cpu_idx = self.config.cpu_boost as usize;
+                    if let Some(i) = theme::m3_segmented_bar(
+                        ui,
+                        "cpu_boost",
+                        &[("Low", true), ("Med", true), ("High", true), ("Boost", true)],
+                        cpu_idx,
+                        31.0,
+                    ) {
+                        self.config.cpu_boost = BoostLevel::from_byte(i as u8);
+                        changed = true;
+                    }
+
+                    ui.add_space(7.0);
+                    ui.label(
+                        egui::RichText::new("GPU Boost")
+                            .size(11.2)
+                            .color(pal.on_surface_variant),
+                    );
+                    ui.add_space(3.0);
+                    let gpu_idx = (self.config.gpu_boost as usize).min(2);
+                    if let Some(i) = theme::m3_segmented_bar(
+                        ui,
+                        "gpu_boost",
+                        &[("Low", true), ("Med", true), ("High", true)],
+                        gpu_idx,
+                        31.0,
+                    ) {
+                        self.config.gpu_boost = BoostLevel::from_byte(i as u8);
+                        changed = true;
+                    }
+
+                    ui.add_space(7.0);
+                    let fan_idx = if self.config.max_fan_speed_mode { 1 } else { 0 };
+                    if let Some(i) = theme::m3_segmented_bar(
+                        ui,
+                        "custom_fan",
+                        &[("Auto Curve", true), ("Max 5200 RPM", true)],
+                        fan_idx,
+                        31.0,
+                    ) {
+                        self.config.max_fan_speed_mode = i == 1;
+                        changed = true;
+                    }
+                } else {
+                    let fan_mode_idx = if self.config.manual_fan { 1 } else { 0 };
+                    if let Some(i) = theme::m3_segmented_bar(
+                        ui,
+                        "manual_fan",
+                        &[("Auto (EC)", true), ("Manual RPM", true)],
+                        fan_mode_idx,
+                        32.0,
+                    ) {
+                        self.config.manual_fan = i == 1;
+                        changed = true;
+                    }
+
+                    if self.config.manual_fan {
+                        ui.add_space(8.0);
+                        let mut norm =
+                            ((self.config.fan_rpm.clamp(3400, 5200) - 3400) as f32) / 1800.0;
+                        let val_txt = format!("{} RPM", self.config.fan_rpm);
+                        let (live_chg, released) = theme::m3_expressive_slider(
+                            ui,
+                            "m3_fan_rpm_slider",
+                            "󰈐",
+                            "Target",
+                            &val_txt,
+                            &mut norm,
+                            34.0,
+                        );
+                        if live_chg {
+                            let stepped =
+                                (3400 + ((norm * 18.0).round() as u16) * 100).clamp(3400, 5200);
+                            if stepped != self.config.fan_rpm {
+                                self.config.fan_rpm = stepped;
+                                changed = true;
+                            }
+                        }
+                        if released {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
+            if changed {
+                self.apply_power_and_fans();
+            }
+        });
+    }
+
+    /// Chroma Lighting, Material 3 Expressive Brightness Bar, Lid Logo & Expandable 80-Key Studio.
+    fn ui_m3_chroma_card(&mut self, ui: &mut egui::Ui, pal: &theme::DotfilesPalette) {
         let b_val = self.config.brightness;
         let pct = ((b_val as f32 / 255.0) * 100.0).round() as u8;
+        let is_studio = self.config.lighting_effect == LightingEffect::ChromaStudio;
 
-        ghelper_card(
-            ui,
-            &format!("Laptop Backlight ({pct}%) & Lid Logo   [Fn + F10 / F11]"),
-            |ui| {
-                let mut changed = false;
-                let inner_w = ui.available_width().max(240.0);
-                let gap = 6.0_f32;
+        theme::m3_card(ui, |ui| {
+            let mut changed = false;
 
-                let w3 = (inner_w - gap * 2.0) / 3.0;
-                let is_studio = self.config.lighting_effect == LightingEffect::ChromaStudio;
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    if ghelper_tile_button(
-                        ui,
-                        "Chroma Studio Mode",
-                        is_studio,
-                        true,
-                        egui::vec2(w3, 32.0),
-                        green,
-                    )
-                    .clicked()
-                    {
-                        self.config.lighting_effect = LightingEffect::ChromaStudio;
-                        changed = true;
-                    }
-
-                    if ghelper_tile_button(
-                        ui,
-                        "Quick Effects (12)",
-                        !is_studio,
-                        true,
-                        egui::vec2(w3, 32.0),
-                        green,
-                    )
-                    .clicked()
-                    {
-                        if is_studio {
-                            self.config.lighting_effect = LightingEffect::Static;
-                        }
-                        changed = true;
-                    }
-
-                    let studio_lbl = if self.show_chroma_studio_drawer {
-                        "Studio [-]"
-                    } else {
-                        "Studio [+]"
-                    };
-                    if ghelper_tile_button(
-                        ui,
-                        studio_lbl,
-                        self.show_chroma_studio_drawer,
-                        true,
-                        egui::vec2(w3, 32.0),
-                        blue,
-                    )
-                    .clicked()
+            // Card Header
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("󰏘  Chroma")
+                        .size(13.5)
+                        .color(pal.on_surface),
+                );
+                ui.label(
+                    egui::RichText::new("Fn+F10/11")
+                        .size(10.8)
+                        .color(pal.outline),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::m3_header_chip(ui, "󰌌  Studio", self.show_chroma_studio_drawer)
+                        .clicked()
                     {
                         self.show_chroma_studio_drawer = !self.show_chroma_studio_drawer;
                         if self.show_chroma_studio_drawer && !is_studio {
@@ -2110,274 +1993,248 @@ impl BladeApp {
                         }
                     }
                 });
+            });
 
-                if !is_studio {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Effect:").size(12.0).color(muted));
-                        egui::ComboBox::from_id_salt("ghelper_effect_combo")
-                            .selected_text(self.config.lighting_effect.label())
-                            .width((inner_w - 170.0).max(180.0))
-                            .show_ui(ui, |ui| {
-                                for &eff in LightingEffect::QUICK_EFFECTS {
-                                    if eff == LightingEffect::ChromaStudio {
-                                        continue;
-                                    }
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.config.lighting_effect,
-                                            eff,
-                                            eff.label(),
-                                        )
-                                        .clicked()
-                                    {
-                                        changed = true;
-                                    }
-                                }
-                            });
+            ui.add_space(8.0);
 
-                        let needs_c1 = matches!(
-                            self.config.lighting_effect,
-                            LightingEffect::Static
-                                | LightingEffect::BreathingSingle
-                                | LightingEffect::BreathingDual
-                                | LightingEffect::Reactive
-                                | LightingEffect::Ripple
-                                | LightingEffect::StarlightSingle
-                                | LightingEffect::StarlightDual
-                                | LightingEffect::Tidal
-                        );
-                        let needs_c2 = matches!(
-                            self.config.lighting_effect,
-                            LightingEffect::BreathingDual
-                                | LightingEffect::StarlightDual
-                                | LightingEffect::Tidal
-                        );
-
-                        if needs_c1
-                            && ui
-                                .color_edit_button_srgb(&mut self.config.rgb_color1)
-                                .changed()
-                        {
-                            changed = true;
+            // Material 3 Expressive Thick Brightness Bar (Quickshell slider style!)
+            let mut b_norm = b_val as f32 / 255.0;
+            let pct_str = format!("{pct}%");
+            let (b_live, b_released) = theme::m3_expressive_slider(
+                ui,
+                "m3_kbd_brightness",
+                "󰃠",
+                "Backlight",
+                &pct_str,
+                &mut b_norm,
+                36.0,
+            );
+            if b_live {
+                let next_b = (b_norm * 255.0).round().clamp(0.0, 255.0) as u8;
+                if next_b != self.config.brightness {
+                    self.config.brightness = next_b;
+                    self.sync_lighting_snapshot();
+                    if let Ok(mut sc) = self.shared_config.lock() {
+                        sc.0.brightness = next_b;
+                    }
+                    if let Ok(mut guard) = self.device.lock() {
+                        if let Some(dev) = guard.as_mut() {
+                            let _ = dev.set_brightness(next_b);
                         }
-                        if needs_c2
-                            && ui
-                                .color_edit_button_srgb(&mut self.config.rgb_color2)
-                                .changed()
-                        {
-                            changed = true;
-                        }
-                    });
+                    }
+                }
+            }
+            if b_released {
+                changed = true;
+            }
 
-                    let needs_speed = matches!(
+            ui.add_space(8.0);
+
+            // Mode Switch: Quick Effects vs Chroma Studio
+            let mode_idx = if is_studio { 1 } else { 0 };
+            if let Some(i) = theme::m3_segmented_bar(
+                ui,
+                "chroma_mode",
+                &[("Quick Effects", true), ("Chroma Studio", true)],
+                mode_idx,
+                31.0,
+            ) {
+                if i == 1 && !is_studio {
+                    self.config.lighting_effect = LightingEffect::ChromaStudio;
+                    changed = true;
+                } else if i == 0 && is_studio {
+                    self.config.lighting_effect = LightingEffect::Static;
+                    self.show_chroma_studio_drawer = false;
+                    changed = true;
+                }
+            }
+
+            if !is_studio {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let avail = ui.available_width();
+                    let needs_c1 = matches!(
                         self.config.lighting_effect,
-                        LightingEffect::BreathingSingle
+                        LightingEffect::Static
+                            | LightingEffect::BreathingSingle
                             | LightingEffect::BreathingDual
-                            | LightingEffect::BreathingRandom
-                            | LightingEffect::Spectrum
-                            | LightingEffect::WaveLeft
-                            | LightingEffect::WaveRight
                             | LightingEffect::Reactive
                             | LightingEffect::Ripple
                             | LightingEffect::StarlightSingle
                             | LightingEffect::StarlightDual
-                            | LightingEffect::StarlightRandom
-                            | LightingEffect::Fire
-                            | LightingEffect::Wheel
                             | LightingEffect::Tidal
                     );
-                    if needs_speed {
-                        ui.add_space(6.0);
-                        let w3_spd = (inner_w - gap * 2.0) / 3.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for (spd, lbl) in [
-                                (1u8, "Speed: Slow"),
-                                (2u8, "Speed: Medium"),
-                                (4u8, "Speed: Fast"),
-                            ] {
-                                if ghelper_tile_button(
-                                    ui,
-                                    lbl,
-                                    self.config.effect_speed == spd,
-                                    true,
-                                    egui::vec2(w3_spd, 26.0),
-                                    green,
-                                )
-                                .clicked()
+                    let needs_c2 = matches!(
+                        self.config.lighting_effect,
+                        LightingEffect::BreathingDual
+                            | LightingEffect::StarlightDual
+                            | LightingEffect::Tidal
+                    );
+                    let swatches_w = (if needs_c1 { 34.0 } else { 0.0 })
+                        + (if needs_c2 { 34.0 } else { 0.0 });
+
+                    egui::ComboBox::from_id_salt("m3_effect_combo")
+                        .selected_text(short_effect_label(self.config.lighting_effect))
+                        .width((avail - swatches_w - 8.0).max(160.0))
+                        .show_ui(ui, |ui| {
+                            for &eff in LightingEffect::QUICK_EFFECTS {
+                                if eff == LightingEffect::ChromaStudio {
+                                    continue;
+                                }
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.lighting_effect,
+                                        eff,
+                                        short_effect_label(eff),
+                                    )
+                                    .clicked()
                                 {
-                                    self.config.effect_speed = spd;
                                     changed = true;
                                 }
                             }
                         });
-                    }
-                }
 
-                ui.add_space(8.0);
-
-                // Unified Brightness row: 4 equal preset tiles [Off | 33% | 66% | 100%]
-                let w4 = (inner_w - gap * 3.0) / 4.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for (raw, lbl) in [
-                        (0u8, "Backlight: Off"),
-                        (85u8, "Low (33%)"),
-                        (170u8, "Med (66%)"),
-                        (255u8, "Max (100%)"),
-                    ] {
-                        let active = (b_val as i16 - raw as i16).abs() <= 14;
-                        if ghelper_tile_button(
-                            ui,
-                            lbl,
-                            active,
-                            true,
-                            egui::vec2(w4, 28.0),
-                            green,
-                        )
-                        .clicked()
-                        {
-                            self.config.brightness = raw;
-                            changed = true;
-                        }
-                    }
-                });
-
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("Brightness ({pct}%):"))
-                            .size(11.5)
-                            .color(muted),
-                    );
-                    ui.spacing_mut().slider_width = (inner_w - 115.0).max(140.0);
-                    let slider = ui.add(
-                        egui::Slider::new(&mut self.config.brightness, 0..=255).show_value(false),
-                    );
-                    if slider.drag_stopped() || slider.lost_focus() {
+                    if needs_c1
+                        && ui
+                            .color_edit_button_srgb(&mut self.config.rgb_color1)
+                            .changed()
+                    {
                         changed = true;
-                    } else if slider.changed() {
-                        let live_b = self.config.brightness;
-                        self.sync_lighting_snapshot();
-                        if let Ok(mut sc) = self.shared_config.lock() {
-                            sc.0.brightness = live_b;
-                        }
-                        if let Ok(mut guard) = self.device.lock() {
-                            if let Some(dev) = guard.as_mut() {
-                                let _ = dev.set_brightness(live_b);
-                            }
-                        }
+                    }
+                    if needs_c2
+                        && ui
+                            .color_edit_button_srgb(&mut self.config.rgb_color2)
+                            .changed()
+                    {
+                        changed = true;
                     }
                 });
 
-                ui.add_space(6.0);
-
-                // Dual-mode Lid Logo controls: separate AC & Battery (DC) rows
-                self.config.two_mode_logo = true;
-                let logo_lbl_w = 88.0_f32;
-                let logo_tile_w = ((inner_w - logo_lbl_w - gap * 3.0) / 3.0).max(52.0);
-
-                // Row 1: Lid Logo on AC Power
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    let ac_tag = if !self.on_battery {
-                        "Logo (AC) ●"
-                    } else {
-                        "Logo (AC):"
+                let needs_speed = matches!(
+                    self.config.lighting_effect,
+                    LightingEffect::BreathingSingle
+                        | LightingEffect::BreathingDual
+                        | LightingEffect::BreathingRandom
+                        | LightingEffect::Spectrum
+                        | LightingEffect::WaveLeft
+                        | LightingEffect::WaveRight
+                        | LightingEffect::Reactive
+                        | LightingEffect::Ripple
+                        | LightingEffect::StarlightSingle
+                        | LightingEffect::StarlightDual
+                        | LightingEffect::StarlightRandom
+                        | LightingEffect::Fire
+                        | LightingEffect::Wheel
+                        | LightingEffect::Tidal
+                );
+                if needs_speed {
+                    ui.add_space(6.0);
+                    let spd_idx = match self.config.effect_speed {
+                        0 | 1 => 0,
+                        2 => 1,
+                        _ => 2,
                     };
-                    ui.allocate_ui(egui::vec2(logo_lbl_w, 26.0), |ui| {
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(ac_tag)
-                                    .size(11.5)
-                                    .color(if !self.on_battery { green } else { muted }),
-                            );
-                        });
-                    });
-                    for (m, lbl) in [
-                        (LogoMode::Off, "Off"),
-                        (LogoMode::Static, "Static"),
-                        (LogoMode::Breathing, "Breathing"),
-                    ] {
-                        if ghelper_tile_button(
-                            ui,
-                            lbl,
-                            self.config.logo_mode == m,
-                            true,
-                            egui::vec2(logo_tile_w, 26.0),
-                            green,
-                        )
-                        .clicked()
-                        {
-                            self.config.logo_mode = m;
-                            changed = true;
-                        }
+                    if let Some(i) = theme::m3_segmented_bar(
+                        ui,
+                        "effect_speed",
+                        &[("Slow", true), ("Medium", true), ("Fast", true)],
+                        spd_idx,
+                        28.0,
+                    ) {
+                        self.config.effect_speed = match i {
+                            0 => 1,
+                            1 => 2,
+                            _ => 4,
+                        };
+                        changed = true;
                     }
-                });
+                }
+            }
 
-                ui.add_space(4.0);
+            ui.add_space(8.0);
 
-                // Row 2: Lid Logo on Battery (DC)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    let dc_tag = if self.on_battery {
-                        "Logo (Batt) ●"
-                    } else {
-                        "Logo (Batt):"
-                    };
-                    ui.allocate_ui(egui::vec2(logo_lbl_w, 26.0), |ui| {
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(dc_tag)
-                                    .size(11.5)
-                                    .color(if self.on_battery { green } else { muted }),
-                            );
-                        });
+            // Compact Dual Lid Logo Controls (AC & Battery)
+            self.config.two_mode_logo = true;
+            let logo_idx = |m: LogoMode| match m {
+                LogoMode::Off => 0,
+                LogoMode::Static => 1,
+                LogoMode::Breathing => 2,
+            };
+            let idx_to_logo = |i: usize| match i {
+                0 => LogoMode::Off,
+                1 => LogoMode::Static,
+                _ => LogoMode::Breathing,
+            };
+
+            ui.horizontal(|ui| {
+                let lbl = if !self.on_battery {
+                    "Logo AC ●"
+                } else {
+                    "Logo AC"
+                };
+                ui.allocate_ui(egui::vec2(76.0, 28.0), |ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(lbl).size(11.3).color(if !self.on_battery {
+                                pal.on_surface
+                            } else {
+                                pal.outline
+                            }),
+                        );
                     });
-                    for (m, lbl) in [
-                        (LogoMode::Off, "Off"),
-                        (LogoMode::Static, "Static"),
-                        (LogoMode::Breathing, "Breathing"),
-                    ] {
-                        if ghelper_tile_button(
-                            ui,
-                            lbl,
-                            self.config.logo_mode_battery == m,
-                            true,
-                            egui::vec2(logo_tile_w, 26.0),
-                            green,
-                        )
-                        .clicked()
-                        {
-                            self.config.logo_mode_battery = m;
-                            changed = true;
-                        }
-                    }
                 });
-
-                ui.add_space(6.0);
-                if ui
-                    .checkbox(
-                        &mut self.config.off_on_display_off,
-                        "Вимикати підсвітку тільки коли вимикається екран (Display Power Off)",
-                    )
-                    .changed()
-                {
-                    self.sync_lighting_snapshot();
-                    self.save_config();
+                if let Some(i) = theme::m3_segmented_bar(
+                    ui,
+                    "logo_ac",
+                    &[("Off", true), ("Static", true), ("Breath", true)],
+                    logo_idx(self.config.logo_mode),
+                    28.0,
+                ) {
+                    self.config.logo_mode = idx_to_logo(i);
+                    changed = true;
                 }
+            });
 
-                if changed {
-                    self.apply_lighting();
-                }
+            ui.add_space(5.0);
 
-                if self.show_chroma_studio_drawer {
-                    ui.add_space(8.0);
-                    self.ui_chroma_studio_drawer(ui, green, muted);
+            ui.horizontal(|ui| {
+                let lbl = if self.on_battery {
+                    "Logo Bat ●"
+                } else {
+                    "Logo Bat"
+                };
+                ui.allocate_ui(egui::vec2(76.0, 28.0), |ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(lbl).size(11.3).color(if self.on_battery {
+                                pal.on_surface
+                            } else {
+                                pal.outline
+                            }),
+                        );
+                    });
+                });
+                if let Some(i) = theme::m3_segmented_bar(
+                    ui,
+                    "logo_bat",
+                    &[("Off", true), ("Static", true), ("Breath", true)],
+                    logo_idx(self.config.logo_mode_battery),
+                    28.0,
+                ) {
+                    self.config.logo_mode_battery = idx_to_logo(i);
+                    changed = true;
                 }
-            },
-        );
+            });
+
+            if changed {
+                self.apply_lighting();
+            }
+
+            if self.show_chroma_studio_drawer {
+                ui.add_space(10.0);
+                self.ui_chroma_studio_drawer(ui, pal.primary, pal.on_surface_variant);
+            }
+        });
     }
 
     /// Expandable Chroma Studio 80-key per-key RGB & multi-layer editor
@@ -2398,17 +2255,16 @@ impl BladeApp {
 
         let pal = theme::palette();
         egui::Frame::none()
-            .fill(pal.surface_low)
-            .stroke(egui::Stroke::new(1.0_f32, pal.outline_variant))
-            .rounding(10.0)
+            .fill(pal.surface)
+            .rounding(14.0)
             .inner_margin(10.0)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Profile:").size(12.0).color(muted));
+                    ui.label(egui::RichText::new("Profile:").size(11.5).color(muted));
                     let current_name = self.config.chroma_profiles[p_idx].name.clone();
                     egui::ComboBox::from_id_salt("chroma_profile_select")
                         .selected_text(current_name)
-                        .width(150.0)
+                        .width(135.0)
                         .show_ui(ui, |ui| {
                             for i in 0..self.config.chroma_profiles.len() {
                                 let pname = self.config.chroma_profiles[i].name.clone();
@@ -2436,22 +2292,38 @@ impl BladeApp {
                         apply_needed = true;
                     }
 
-                    ui.separator();
-                    for (tool, label) in [
-                        (StudioTool::Select, "Select"),
-                        (StudioTool::Brush, "Brush"),
-                        (StudioTool::Eyedropper, "Pipette"),
-                        (StudioTool::Eraser, "Eraser"),
-                    ] {
-                        if ui
-                            .selectable_label(self.studio_tool == tool, label)
-                            .clicked()
-                        {
-                            self.studio_tool = tool;
-                        }
-                    }
-
                     ui.color_edit_button_srgb(&mut self.brush_color);
+                });
+
+                ui.add_space(4.0);
+                let tool_idx = match self.studio_tool {
+                    StudioTool::Select => 0,
+                    StudioTool::Brush => 1,
+                    StudioTool::Eyedropper => 2,
+                    StudioTool::Eraser => 3,
+                };
+                if let Some(i) = theme::m3_segmented_bar(
+                    ui,
+                    "studio_tool",
+                    &[
+                        ("Select", true),
+                        ("Brush", true),
+                        ("Pipette", true),
+                        ("Eraser", true),
+                    ],
+                    tool_idx,
+                    28.0,
+                ) {
+                    self.studio_tool = match i {
+                        0 => StudioTool::Select,
+                        1 => StudioTool::Brush,
+                        2 => StudioTool::Eyedropper,
+                        _ => StudioTool::Eraser,
+                    };
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
                     if ui.small_button("Fill").clicked() {
                         let c = self.brush_color;
                         let prof = &mut self.config.chroma_profiles[p_idx];
@@ -2464,16 +2336,11 @@ impl BladeApp {
                         }
                         apply_needed = true;
                     }
-                    if ui.small_button("Clear Paint").clicked() {
+                    if ui.small_button("Clear").clicked() {
                         self.config.chroma_profiles[p_idx].custom_keys =
                             [[None; MATRIX_COLS]; MATRIX_ROWS];
                         apply_needed = true;
                     }
-                });
-
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Quick Select:").size(11.5).color(muted));
                     if ui.small_button("All").clicked() {
                         self.key_selection = [[false; MATRIX_COLS]; MATRIX_ROWS];
                         for k in BLADE_15_KEYS {
@@ -2486,9 +2353,8 @@ impl BladeApp {
                     for (grp, lbl) in [
                         (KeyGroup::Wasd, "WASD"),
                         (KeyGroup::Arrow, "Arrows"),
-                        (KeyGroup::Function, "F1–F12"),
+                        (KeyGroup::Function, "F-Row"),
                         (KeyGroup::Number, "1–0"),
-                        (KeyGroup::Letter, "A–Z"),
                         (KeyGroup::Modifier, "Mods"),
                     ] {
                         if ui.small_button(lbl).clicked() {
@@ -2528,8 +2394,8 @@ impl BladeApp {
                 }
 
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Chroma Layers:").strong().color(green));
-                    if ui.small_button("+ Add Layer to Selected Keys").clicked() {
+                    ui.label(egui::RichText::new("Layers").size(12.0).color(green));
+                    if ui.small_button("+ Add Layer").clicked() {
                         let n = prof.layers.len() + 1;
                         let mut mask = self.key_selection;
                         if !mask.iter().flatten().any(|&b| b) {
@@ -2596,17 +2462,17 @@ impl BladeApp {
                 }
 
                 if let Some(layer) = prof.layers.get_mut(self.selected_layer_idx) {
-                    ui.separator();
+                    ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui
-                            .add(egui::TextEdit::singleline(&mut layer.name).desired_width(110.0))
+                            .add(egui::TextEdit::singleline(&mut layer.name).desired_width(100.0))
                             .changed()
                         {
                             save_needed = true;
                         }
                         egui::ComboBox::from_id_salt("layer_effect_combo")
                             .selected_text(layer.effect.label())
-                            .width(220.0)
+                            .width(190.0)
                             .show_ui(ui, |ui| {
                                 for &eff in LayerEffectType::ALL {
                                     if ui
@@ -2640,7 +2506,7 @@ impl BladeApp {
                         {
                             apply_needed = true;
                         }
-                        if ui.small_button("Bind Selected Keys").clicked() {
+                        if ui.small_button("Bind Keys").clicked() {
                             layer.mask = self.key_selection;
                             apply_needed = true;
                         }
@@ -2657,207 +2523,48 @@ impl BladeApp {
         }
     }
 
-    /// CARD 4: G-Helper Fn-Row Primary Mode (`Standard F1–F12 | Multimedia`) + expandable 20 Native Fn Combinations
-    fn ui_ghelper_fn_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        green: egui::Color32,
-        blue: egui::Color32,
-        _muted: egui::Color32,
-    ) {
-        let mode_str = if self.config.fn_multimedia_primary {
-            "Multimedia Primary"
-        } else {
-            "F1–F12 Primary"
-        };
-
-        ghelper_card(
-            ui,
-            &format!("Function Keys & Native Hotkeys ({mode_str})"),
-            |ui| {
-                let inner_w = ui.available_width().max(240.0);
-                let gap = 6.0_f32;
-                let tile_w = (inner_w - gap * 2.0) / 3.0;
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-
-                    if ghelper_tile_button(
-                        ui,
-                        "F1–F12 Primary",
-                        !self.config.fn_multimedia_primary,
-                        true,
-                        egui::vec2(tile_w, 32.0),
-                        green,
-                    )
-                    .clicked()
-                    {
-                        self.config.fn_multimedia_primary = false;
-                        self.apply_fn_primary_mode();
+    /// Expandable Fn Hotkeys Cheat-Sheet Card (toggled from header `?` circle).
+    fn ui_m3_fn_guide_card(&mut self, ui: &mut egui::Ui, pal: &theme::DotfilesPalette) {
+        theme::m3_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("󰘥  Native Fn Shortcuts")
+                        .size(13.2)
+                        .color(pal.on_surface),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Test Hz").clicked() {
+                        self.cycle_refresh_rate();
                     }
-
-                    if ghelper_tile_button(
-                        ui,
-                        "Multimedia (No Fn)",
-                        self.config.fn_multimedia_primary,
-                        true,
-                        egui::vec2(tile_w, 32.0),
-                        green,
-                    )
-                    .clicked()
-                    {
-                        self.config.fn_multimedia_primary = true;
-                        self.apply_fn_primary_mode();
-                    }
-
-                    let fn_lbl = if self.show_fn_hotkeys_drawer {
-                        "Fn Hotkeys [-]"
-                    } else {
-                        "Fn Hotkeys [+]"
-                    };
-                    if ghelper_tile_button(
-                        ui,
-                        fn_lbl,
-                        self.show_fn_hotkeys_drawer,
-                        true,
-                        egui::vec2(tile_w, 32.0),
-                        blue,
-                    )
-                    .clicked()
-                    {
-                        self.show_fn_hotkeys_drawer = !self.show_fn_hotkeys_drawer;
+                    if ui.small_button("Test Mode").clicked() {
+                        self.cycle_performance_mode();
                     }
                 });
-
-                if self.show_fn_hotkeys_drawer {
-                    let pal = theme::palette();
-                    ui.add_space(8.0);
-                    egui::Frame::none()
-                        .fill(pal.surface_low)
-                        .stroke(egui::Stroke::new(1.0_f32, pal.outline_variant))
-                        .rounding(10.0)
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.small_button("Test Fn + P (Mode)").clicked() {
-                                    self.cycle_performance_mode();
-                                }
-                                if ui.small_button("Test Fn + R (Hz)").clicked() {
-                                    self.cycle_refresh_rate();
-                                }
-                            });
-                            ui.add_space(6.0);
-                            egui::Grid::new("ghelper_fn_grid")
-                                .striped(true)
-                                .min_col_width(95.0)
-                                .spacing([12.0, 4.0])
-                                .show(ui, |ui| {
-                                    for item in NATIVE_FN_COMBINATIONS {
-                                        ui.label(
-                                            egui::RichText::new(item.keys)
-                                                .strong()
-                                                .size(11.5)
-                                                .color(green),
-                                        )
-                                        .on_hover_text(item.handler_note);
-                                        ui.label(egui::RichText::new(item.action_ua).size(11.5))
-                                            .on_hover_text(item.handler_note);
-                                        ui.end_row();
-                                    }
-                                });
-                        });
-                }
-            },
-        );
-    }
-}
-
-/// G-Helper signature segmented tile button
-fn ghelper_tile_button(
-    ui: &mut egui::Ui,
-    text: &str,
-    active: bool,
-    enabled: bool,
-    size: egui::Vec2,
-    active_accent: egui::Color32,
-) -> egui::Response {
-    let safe_size = egui::vec2(size.x.max(1.0), size.y.max(1.0));
-    let (rect, resp) = ui.allocate_exact_size(
-        safe_size,
-        if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-
-    let pal = theme::palette();
-    let painter = ui.painter();
-    let (bg, border, fg) = if !enabled {
-        (
-            pal.surface_low,
-            egui::Stroke::new(1.0_f32, pal.outline_variant),
-            pal.outline,
-        )
-    } else if active {
-        if active_accent == pal.secondary {
-            (
-                pal.secondary_container,
-                egui::Stroke::new(1.2_f32, pal.outline),
-                pal.on_secondary_container,
-            )
-        } else {
-            (
-                pal.primary_container,
-                egui::Stroke::new(1.2_f32, pal.primary),
-                pal.on_primary_container,
-            )
-        }
-    } else if resp.hovered() {
-        (
-            pal.surface_highest,
-            egui::Stroke::new(1.0_f32, pal.outline),
-            pal.on_surface,
-        )
-    } else {
-        (
-            pal.surface_high,
-            egui::Stroke::new(1.0_f32, pal.outline_variant),
-            pal.on_surface_variant,
-        )
-    };
-
-    painter.rect_filled(rect, 10.0, bg);
-    painter.rect_stroke(rect, 10.0, border);
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(12.2),
-        fg,
-    );
-
-    resp
-}
-
-/// Material You card container styled from the user's live Matugen dotfiles palette
-fn ghelper_card(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let pal = theme::palette();
-    egui::Frame::none()
-        .fill(pal.surface)
-        .stroke(egui::Stroke::new(1.0_f32, pal.outline_variant))
-        .rounding(12.0)
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(title)
-                    .strong()
-                    .size(12.2)
-                    .color(pal.on_surface),
-            );
+            });
             ui.add_space(6.0);
-            add_contents(ui);
+            egui::Grid::new("m3_fn_grid")
+                .striped(false)
+                .min_col_width(88.0)
+                .spacing([10.0, 5.0])
+                .show(ui, |ui| {
+                    for item in NATIVE_FN_COMBINATIONS {
+                        ui.label(
+                            egui::RichText::new(item.keys)
+                                .size(11.3)
+                                .color(pal.primary),
+                        )
+                        .on_hover_text(item.handler_note);
+                        ui.label(
+                            egui::RichText::new(item.action_ua)
+                                .size(11.2)
+                                .color(pal.on_surface_variant),
+                        )
+                        .on_hover_text(item.handler_note);
+                        ui.end_row();
+                    }
+                });
         });
+    }
 }
 
 /// Zero-subprocess `/proc` check for conflicting `openrazer-daemon` process.

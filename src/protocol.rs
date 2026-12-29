@@ -75,6 +75,7 @@ impl PerformanceMode {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Balanced => "Balanced",
@@ -117,6 +118,7 @@ impl BoostLevel {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Low => "Low",
@@ -159,6 +161,7 @@ pub enum LightingEffect {
 }
 
 impl LightingEffect {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off (Вимкнено)",

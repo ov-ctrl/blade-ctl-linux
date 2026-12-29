@@ -74,7 +74,7 @@ If you use standard `hyprland.conf` instead of Hyprland Lua (`illogical-impulse`
 ```ini
 # Compact left-side floating panel
 windowrulev2 = float, class:^(blade-ctl)$
-windowrulev2 = size 420 645, class:^(blade-ctl)$
+windowrulev2 = size 416 575, class:^(blade-ctl)$
 windowrulev2 = move 10 54, class:^(blade-ctl)$
 
 # Start minimized in system tray

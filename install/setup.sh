@@ -76,7 +76,7 @@ if [[ -f "$HYPR_RULES" ]] && ! grep -q "blade-ctl" "$HYPR_RULES"; then
 
 -- Blade Control: compact left-side floating panel
 hl.window_rule({ match = { class = "^(blade-ctl)$" }, float = true })
-hl.window_rule({ match = { class = "^(blade-ctl)$" }, size = { "420", "645" } })
+hl.window_rule({ match = { class = "^(blade-ctl)$" }, size = { "416", "575" } })
 hl.window_rule({ match = { class = "^(blade-ctl)$" }, move = { "10", "54" } })
 EOF
 fi
